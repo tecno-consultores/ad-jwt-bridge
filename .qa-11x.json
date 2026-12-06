@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 3,
+  "tier": "standard",
+  "tierConfirmedByUser": true,
+  "lang": "es",
+  "stacks": [
+    "fastapi",
+    "bash-scripts"
+  ],
+  "governanceDocs": {
+    "CHANGELOG.md": "enabled",
+    "SECURITY.md": "enabled",
+    "ROADMAP.md": "enabled",
+    ".agents/boundaries.json": "enabled"
+  },
+  "ruleZeroEphemeralDocker": true
+}

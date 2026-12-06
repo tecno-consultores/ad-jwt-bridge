@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Tecno Consultores
+name: QA 11X PR Gate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-11x-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  qa-11x-verify:
+    name: Lint, Unit, BATS, LDAP Integration & Docker Smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Static workflow and IaC guards
+        run: |
+          ./scripts/verificar-secretos.sh
+          ./scripts/auditar-infra.sh --static-only
+
+      - name: Run lint, typecheck, Radon Grade A, Bandit and ShellCheck
+        run: make qa-lint
+
+      - name: Run isolated unit tests (>=95% branch cov) and BATS
+        run: make qa-unit
+
+      - name: Run JWKS/OAuth2 consumer contracts
+        run: make qa-contracts
+
+      - name: Run ephemeral LDAP/LDAPS integration suite
+        run: make qa-integration
+
+      - name: Run real Dockerfile and docker-compose.yml E2E smoke test
+        run: make qa-docker-smoke
+
+      - name: Run Trivy IaC and lockfile CVE scan
+        run: make qa-infra
+
+      - name: Clean ephemeral caches
+        if: always()
+        run: make clean

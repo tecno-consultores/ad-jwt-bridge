@@ -1,24 +1,39 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Tecno Consultores
+# Manifiesto de despliegue endurecido para AD JWT Bridge.
+# Antes de iniciar: ./setup_certs.sh && cp env.example .env
+
 services:
   api:
-    image: sinfallas/base-python-uv:3.13
-    container_name: ad-jwt-bridge-api
-    volumes:
-      - ./:/app
-    working_dir: /app
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ad-jwt-bridge:local
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    read_only: true
+    mem_limit: 512m
+    cpus: "${APP_CPU_LIMIT:-1.0}"
+    pids_limit: 128
+    restart: "on-failure:5"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64M,noexec,nosuid,nodev
     ports:
-      - "8000:8000"
+      - "${APP_BIND_HOST:-127.0.0.1}:${APP_PORT:-8000}:8000"
     env_file:
-      - .env # <-- Esta línea inyecta tu configuración real de Active Directory
-    command: bash -c "uv pip install --system -e '.[dev]' && uvicorn src.api.routes:app --host 0.0.0.0 --port 8000 --reload"
-
-  test:
-    image: sinfallas/base-python-uv:3.13
-    container_name: ad-jwt-bridge-test
-    volumes:
-      - ./:/app
-    working_dir: /app
+      - path: .env
+        required: false
     environment:
-      - UV_PYTHON_DOWNLOADS=true
-    env_file:
-      - .env # Inyecta las credenciales reales para las pruebas de integración
-    # El comando se sobreescribe desde la terminal al hacer 'docker compose run --rm test ...'
+      HOME: /tmp
+      PRIVATE_KEY_PATH: /app/certs/private_key.pem
+    volumes:
+      - ./certs:/app/certs:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s

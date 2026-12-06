@@ -1,22 +1,74 @@
 # Entorno y Secretos
 .env
+.env.*
+!env.example
+!.env.example
 
-# Cachés de Python
+# Cachés y Compilación de Python
 __pycache__/
 *.py[cod]
 *$py.class
+.Python
+build/
+dist/
+*.egg-info/
 
 # Cachés de Pruebas y Calidad
 .pytest_cache/
+.mypy_cache/
 .ruff_cache/
 .tox/
+.nox/
+.uv/
+.cache/
 .coverage
+.coverage.*
 coverage.xml
+htmlcov/
+.mutmut-cache/
+mutants/
 
 # Entornos Virtuales
 .venv/
 venv/
 env/
 
-# Certificados y Claves RSA
+# Certificados y Claves Privadas RSA
 certs/
+*.pem
+*.key
+
+# Reportes y Artefactos Efímeros
+reports/
+pacts/
+target/
+test/target/
+*.log
+/k6-summary.json
+/zap-report.html
+/zap-report.json
+/chaos-report.html
+/profile.svg
+/sbom.cyclonedx.json
+/sbom-*.cdx.json
+prometheus_data/
+
+# Editores / SO
+.vscode/
+.idea/
+.DS_Store
+
+# QA-11X Ephemeral & Governance Hygiene
+.agents/ACTIVE_TASK.md
+.agents/.qa-evidence.json
+.agents/.qa-11x-version
+.agents/.cache/
+.agents/backups/
+.agents/proposals/
+.agents/artifacts/
+.agents/tmp/
+.agents/mcp_config.json
+graphify-out/
+*.11x-backup
+*.11x-incoming
+.agents/**/*.bak

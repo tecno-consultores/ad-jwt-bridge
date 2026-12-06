@@ -1,0 +1,13 @@
+{
+  "rules_sets": [
+    {
+      "kind": "layers",
+      "root": "src/ad_jwt_bridge",
+      "layers": [
+        "api",
+        "ldap_service",
+        "core"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,215 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Tecno Consultores
+# Infraestructura efímera QA 11X (Rule Zero): lint, unit, BATS, LDAP/LDAPS real y Karate BDD.
+
+services:
+  uv-cache-init:
+    image: sinfallas/base-python-uv@sha256:74c174a5e7f7eaa76a37f76e299ef0262e072e2c892b15fd4b4273c6f7a6175d
+    pull_policy: if_not_present
+    mem_limit: 256m
+    restart: "no"
+    cpus: "${QA_INIT_CPU_LIMIT:-1.0}"
+    pids_limit: 64
+    network_mode: none
+    user: "0:0"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - DAC_OVERRIDE
+    volumes:
+      - uv-cache:/tmp/uv-cache
+      - ldap-certs:/tmp/ldap-certs
+    command: ["sh", "-c", "chmod -R a+rwX /tmp/uv-cache /tmp/ldap-certs && touch /tmp/uv-cache/.qa11x-init && chmod -R a+rwX /tmp/uv-cache /tmp/ldap-certs"]
+
+  qa-backend:
+    image: sinfallas/base-python-uv@sha256:74c174a5e7f7eaa76a37f76e299ef0262e072e2c892b15fd4b4273c6f7a6175d
+    hostname: ad_jwt_qa_backend
+    pull_policy: if_not_present
+    mem_limit: 2g
+    restart: "no"
+    cpus: "${QA_CPU_LIMIT:-2.0}"
+    pids_limit: 256
+    user: "${QA_UID:-1000}:${QA_GID:-1000}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      uv-cache-init:
+        condition: service_completed_successfully
+    environment:
+      HOME: /tmp
+      TZ: "${TZ:-UTC}"
+      UV_PYTHON_DOWNLOADS: "never"
+      UV_CACHE_DIR: /tmp/uv-cache
+      UV_PROJECT_ENVIRONMENT: /tmp/qa-venv
+      APP_ENV: "qa_test"
+      COVERAGE_FILE: "/tmp/.coverage"
+      RUFF_CACHE_DIR: /tmp/ruff-cache
+      MYPY_CACHE_DIR: /tmp/mypy-cache
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONPATH: /app/src
+    volumes:
+      - .:/app
+      - uv-cache:/tmp/uv-cache
+      - ldap-certs:/tmp/ldap-certs:ro
+    working_dir: /app
+    command: ["bash", "-c", "echo 'Contenedor QA Backend listo'; sleep infinity"]
+
+  qa-bash:
+    image: sinfallas/base-bash-qa@sha256:a8f15e0f0dd31ed0184f6ba9e7d7a096c27b6e1c5a19cac35c277a50145dab8e
+    hostname: ad_jwt_qa_bash
+    pull_policy: if_not_present
+    mem_limit: 512m
+    restart: "no"
+    cpus: "${QA_CPU_LIMIT:-1.0}"
+    pids_limit: 128
+    network_mode: none
+    user: "${QA_UID:-1000}:${QA_GID:-1000}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=256M,exec,nosuid,nodev
+    environment:
+      HOME: /tmp
+    volumes:
+      - .:/app:ro
+    working_dir: /app
+    command: ["bash", "-c", "echo 'Contenedor QA Bash listo'; sleep infinity"]
+
+  ldap-test:
+    image: sinfallas/base-python-uv@sha256:74c174a5e7f7eaa76a37f76e299ef0262e072e2c892b15fd4b4273c6f7a6175d
+    hostname: ldap-test
+    pull_policy: if_not_present
+    mem_limit: 512m
+    restart: "no"
+    cpus: "${QA_CPU_LIMIT:-1.0}"
+    pids_limit: 128
+    user: "${QA_UID:-1000}:${QA_GID:-1000}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=256M,exec,nosuid,nodev
+    depends_on:
+      uv-cache-init:
+        condition: service_completed_successfully
+    environment:
+      HOME: /tmp
+      UV_PYTHON_DOWNLOADS: "never"
+      UV_CACHE_DIR: /tmp/uv-cache
+      UV_PROJECT_ENVIRONMENT: /tmp/ldap-venv
+      PYTHONDONTWRITEBYTECODE: "1"
+      LDAP_HOST: "0.0.0.0"
+      LDAP_PORT: "3389"
+      LDAPS_PORT: "3636"
+      LDAP_CERT_DIR: "/tmp/ldap-certs"
+    volumes:
+      - .:/app:ro
+      - uv-cache:/tmp/uv-cache
+      - ldap-certs:/tmp/ldap-certs
+    working_dir: /app
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; s = socket.create_connection(('127.0.0.1', 3389), 2); s.close()"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+      start_period: 5s
+    command:
+      - bash
+      - -c
+      - "uv sync --frozen --all-extras -q && exec /tmp/ldap-venv/bin/python /app/tests/fixtures/ldap_test_server.py"
+
+  api:
+    image: sinfallas/base-python-uv@sha256:74c174a5e7f7eaa76a37f76e299ef0262e072e2c892b15fd4b4273c6f7a6175d
+    hostname: api
+    pull_policy: if_not_present
+    mem_limit: 1g
+    restart: "no"
+    cpus: "${QA_CPU_LIMIT:-1.0}"
+    pids_limit: 128
+    user: "${QA_UID:-1000}:${QA_GID:-1000}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=256M,exec,nosuid,nodev
+    depends_on:
+      uv-cache-init:
+        condition: service_completed_successfully
+      ldap-test:
+        condition: service_healthy
+    environment:
+      HOME: /tmp
+      UV_PYTHON_DOWNLOADS: "never"
+      UV_CACHE_DIR: /tmp/uv-cache
+      UV_PROJECT_ENVIRONMENT: /tmp/api-venv
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONPATH: /app/src
+      APP_ENV: "qa_test"
+      AD_URL: "ldap://ldap-test:3389"
+      AD_DOMAIN: "dominio.local"
+      AD_SEARCH_BASE: "dc=dominio,dc=local"
+      AD_TIMEOUT: "5"
+      PRIVATE_KEY_PATH: "/tmp/qa-api-key.pem"
+      JWT_ISSUER: "ad-jwt-bridge"
+      JWT_AUDIENCE: "ad-jwt-bridge-clients"
+      ALLOWED_ORIGINS: "http://frontend.local"
+      SERVICE_CLIENT_ID: "qa-service-client"
+      SERVICE_CLIENT_SECRET: "fake-qa-service-secret-123456"
+    volumes:
+      - .:/app:ro
+      - uv-cache:/tmp/uv-cache
+    working_dir: /app
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+      start_period: 5s
+    command:
+      - bash
+      - -c
+      - "uv sync --frozen --no-dev -q && /tmp/api-venv/bin/python -c 'from pathlib import Path; from cryptography.hazmat.primitives import serialization; from cryptography.hazmat.primitives.asymmetric import rsa; k = rsa.generate_private_key(65537, 2048); Path(\"/tmp/qa-api-key.pem\").write_bytes(k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))' && exec /tmp/api-venv/bin/uvicorn ad_jwt_bridge.api.routes:app --host 0.0.0.0 --port 8000 --no-server-header"
+
+  karatelabs:
+    image: sinfallas/karatelabs@sha256:f6e88a5936594eb2f64528b177f25a34f55ca21e8b3dac1a7c1d015d7c620465
+    hostname: ad_jwt_karate
+    pull_policy: if_not_present
+    mem_limit: 2g
+    restart: "no"
+    cpus: "${QA_CPU_LIMIT:-2.0}"
+    pids_limit: 512
+    user: "${QA_UID:-1000}:${QA_GID:-1000}"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      HOME: /tmp
+      API_BASE_URL: "${API_BASE_URL:-http://api:8000}"
+    depends_on:
+      api:
+        condition: service_healthy
+    volumes:
+      - ./test:/app/src/test/java/examples/test:ro
+    command: ["bash", "-c", "echo 'Contenedor Karate listo'; sleep infinity"]
+
+networks:
+  default:
+    driver: bridge
+
+volumes:
+  uv-cache:
+  ldap-certs:

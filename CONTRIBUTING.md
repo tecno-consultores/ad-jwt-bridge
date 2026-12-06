@@ -1,48 +1,55 @@
 # Guía de Contribución y Desarrollo
 
-Gracias por interesarte en el desarrollo de `ad-jwt-bridge`. Este documento explica cómo está configurado el entorno de trabajo y cuáles son los pasos exactos para probar el código.
+Gracias por contribuir a `ad-jwt-bridge`. Todo el ciclo de desarrollo y validación se ejecuta en contenedores Docker efímeros non-root (`Rule Zero`), sin necesidad de instalar Python, `uv`, `ruff` ni `mypy` en la máquina anfitriona.
 
-## Entorno de Trabajo
+## 1. Preparación Inicial del Entorno
 
-Este repositorio incluye un entorno basado en Docker Compose diseñado para aislar completamente el ciclo de desarrollo. De esta manera, garantizamos la reproducibilidad de las pruebas sin depender de la configuración local o de las dependencias instaladas en el sistema anfitrión.
+1. Copia la plantilla de variables de entorno:
+   ```bash
+   cp env.example .env
+   ```
+2. Genera la clave RSA local (el script es ejecutable en el repositorio y aplica permisos `0600` atómicamente):
+   ```bash
+   ./setup_certs.sh
+   ```
+3. (Opcional) Instala los hooks locales de Git (`lefthook.yml`) para validar formato, tipos, secretos y Conventional Commits antes de cada commit:
+   ```bash
+   ./instalar-hooks.sh
+   ```
 
-Antes de ejecutar cualquier entorno por primera vez, asegúrate de generar las claves criptográficas base:
-```bash
-./setup_certs.sh
-```
+## 2. Flujo de Desarrollo y Validación
 
-## Calidad de Código y Pruebas (Testing)
+* **Auditoría completa previa a commit (paridad 1:1 con CI):**
+  ```bash
+  make qa-ci
+  ```
+* **Auto-corrección de formato e imports (Ruff en Docker):**
+  ```bash
+  docker compose -f docker-compose.qa.yml run --rm -T -u "$(id -u):$(id -g)" qa-backend \
+    bash -c "uv sync --frozen --all-extras -q && uv run --no-sync ruff format src/ tests/ && uv run --no-sync ruff check --fix src/ tests/"
+  ```
+* **Actualizar `uv.lock` tras modificar dependencias en `pyproject.toml`:**
+  ```bash
+  docker compose -f docker-compose.qa.yml run --rm -T -u "$(id -u):$(id -g)" qa-backend uv lock
+  ```
+* **Limpieza segura de cachés técnicas (sin `sudo` y sin borrar `certs/`, `.env` ni imágenes Docker):**
+  ```bash
+  make clean
+  # o directamente:
+  ./scripts/limpieza.sh
+  ```
 
-Para garantizar un estándar de nivel empresarial, el proyecto implementa múltiples capas de validación automatizada:
+## 3. Convenciones de Código y Commits
 
-1.  **Linting y Formateo Automático:** Uso de `ruff` para asegurar estilo uniforme y detectar *imports* desordenados al instante.
-2.  **Pruebas Unitarias y de Integración:** A través de `pytest`, simulando a `ldap3` u operando en vivo.
-3.  **Cobertura de Código:** Medida con `pytest-cov`, garantizando más del 95% de ejecución.
-4.  **Análisis Estático de Tipos:** Código validado en modo estricto con `mypy`.
-5.  **Matriz de Compatibilidad:** Pruebas orquestadas con `tox` para múltiples intérpretes.
+* **Estructura del paquete:** `src/ad_jwt_bridge/` con capas unidireccionales `api -> ldap_service -> core` (verificadas en `.agents/boundaries.json`).
+* **Calidad obligatoria:** `mypy --strict` en `src/` y `tests/`, complejidad ciclomática Grado A (`CC <= 5`), cobertura branch/line `>= 95%` y cero hallazgos `HIGH`/`CRITICAL` en Bandit y Trivy.
+* **Mensajes de commit:** Usa **Conventional Commits** en español (ej. `feat(auth): añadir soporte multi-cliente en client_credentials`).
+* **Documentación viva:** Actualiza `CHANGELOG.md` (`## [Unreleased]`), `TESTING.md` y `README.md` ante cualquier cambio de contrato o infraestructura.
 
-### Comandos Clave de Desarrollo
+## 4. Respuesta ante Filtración Accidental de Secretos o Claves
 
-**A. La Matriz Completa (Auditoría Integral):**
-Ideal antes de un commit.
-```bash
-docker compose run --rm -e UV_PYTHON_DOWNLOADS=true test bash -c "uv pip install --system -e '.[dev]' && tox"
-```
+Si alguna vez se versionan accidentalmente `.env` o `certs/private_key.pem`, **ejecutar solo `git rm --cached` NO elimina el secreto del historial Git**:
 
-**B. Auto-corrección de Estilo (Ruff):**
-Formatea y arregla automáticamente los espacios, límites de línea e *imports* del proyecto.
-```bash
-docker compose run --rm test bash -c "uv pip install --system -e '.[dev]' && ruff format src/ tests/ && ruff check --fix src/ tests/"
-```
-
-## Solución de Problemas (Troubleshooting)
-
-### Archivos de caché o claves rastreados accidentalmente por Git
-Si Git incluyó carpetas de caché temporal (como `.ruff_cache/`) o claves privadas (`certs/`) antes de que el archivo `.gitignore` fuera configurado, estas seguirán apareciendo en los *commits* futuros. Para obligar a Git a olvidarlas sin eliminarlas de tu disco duro, ejecuta:
-
-```bash
-git rm -r --cached .ruff_cache/
-git rm -r --cached .pytest_cache/
-git rm -r --cached .tox/
-git rm -r --cached certs/
-```
+1. **Rota inmediatamente** las claves/credenciales expuestas (`SERVICE_CLIENT_SECRET`, contraseñas AD y clave RSA con `./setup_certs.sh`).
+2. Retira el archivo del índice (`git rm --cached .env certs/private_key.pem`) y verifica que `.gitignore` lo bloquea.
+3. Si el commit ya fue publicado en un remoto, reescribe el historial con `git filter-repo` y notifica al equipo de seguridad según [`SECURITY.md`](SECURITY.md).

@@ -1,123 +1,165 @@
 # AD JWT Bridge
 
-Microservicio construido con FastAPI diseñado para actuar como un Identity Broker (Capa Intermedia). Permite validar credenciales contra un controlador de dominio Active Directory (Windows Server 2012 R2) vía LDAP/LDAPS, y emite JSON Web Tokens (JWT) firmados asimétricamente mediante RS256 para que otros microservicios validen la identidad sin conexión directa al AD.
+Microservicio construido con FastAPI que actúa como **Identity Broker** entre aplicaciones/microservicios y un controlador de dominio **Active Directory** (vía LDAP/LDAPS), emitiendo **JSON Web Tokens (JWT)** firmados asimétricamente con **RS256** y verificables sin conexión directa al AD mediante `GET /.well-known/jwks.json`.
 
-La API ha sido diseñada con estándares de nivel empresarial:
-*   **Modelos Estructurados:** Uso de Pydantic para la validación estricta de formularios OAuth2.
-*   **Código Impecable:** Formateo automático y linting ultrarrápido garantizado por `ruff`.
-*   **Alta Fiabilidad:** Probada exhaustivamente con una cobertura de código superior al 95%.
-*   **Tipado Estricto:** Código 100% validado estáticamente en origen mediante `mypy`.
-*   **Compatibilidad Total:** Matriz de pruebas automatizada para múltiples versiones de Python.
-*   **Interoperabilidad:** Políticas CORS configuradas para integraciones seguras con Frontends (React, Vue, etc.).
+## Características Principales
 
-## Configuración
-
-La API lee sus parámetros de conexión y seguridad desde variables de entorno. En la raíz de tu proyecto, crea un archivo `.env` con la siguiente estructura:
-
-```ini
-# Configuración de Active Directory
-AD_URL="ldap://192.168.1.1:389"
-AD_DOMAIN="TU_DOMINIO_CORTO"
-AD_SEARCH_BASE="dc=tu-dominio,dc=local"
-AD_TIMEOUT=5
-
-# Credenciales de Servicio a Servicio (Service-to-Service)
-SERVICE_CLIENT_ID="microservicio-cliente"
-SERVICE_CLIENT_SECRET="secreto-robusto-123"
-
-# Credenciales exclusivas para las pruebas de integración End-to-End
-TEST_AD_USER="tu_usuario_de_prueba"
-TEST_AD_PASSWORD="tu_password_seguro"
-```
-
-> **Importante:** Asegúrate de que el archivo `.env` esté incluido en tu `.gitignore` para evitar exponer tus credenciales.
-
-## Preparación y Ejecución
-
-### 1. Generación de Claves RSA (Obligatorio)
-Para evitar que los tokens emitidos se invaliden al reiniciar el contenedor, el broker requiere una clave privada física persistente. Antes de iniciar el servicio por primera vez, ejecuta:
-
-```bash
-chmod +x setup_certs.sh
-./setup_certs.sh
-```
-Esto creará el archivo `certs/private_key.pem`.
-
-### 2. Levantar el Servicio en Vivo (Desarrollo)
-La API se despliega mediante Docker, instalando dependencias al vuelo gracias a `uv`.
-
-```bash
-docker compose up api
-```
-Una vez iniciado, visita `http://localhost:8000/docs` para acceder a la interfaz interactiva (Swagger UI) y probar la emisión de tokens en caliente.
-
-### 3. Ejecución de la Suite de Pruebas
-Si prefieres no instalar dependencias en tu sistema anfitrión, puedes ejecutar las herramientas de validación a través del contenedor de pruebas aislado:
-
-```bash
-docker compose run --rm test bash -c "uv pip install --system -e '.[dev]' && pytest -v"
-```
-
-## Endpoints Principales
-
-1.  **`GET /.well-known/jwks.json` (Público):** Expone las claves públicas (JWKS). Otros microservicios deben consumir este endpoint para validar criptográficamente las firmas de los tokens emitidos.
-2.  **`POST /token` (Autenticación):** 
-    *   Acepta `grant_type=password` para validar usuarios de Active Directory y extraer sus grupos.
-    *   Acepta `grant_type=client_credentials` para la comunicación máquina a máquina (Service-to-Service).
+* **Configuración y DTOs estrictos con Pydantic:** Validación fail-closed al arranque mediante `pydantic-settings` y modelos `ConfigDict(extra="forbid")`.
+* **Seguridad por diseño:**
+  * Sin secretos hardcodeados (modo *fail-closed* en `client_credentials` con comparación en tiempo constante `secrets.compare_digest` y soporte multi-cliente vía `SERVICE_CLIENTS_JSON`).
+  * Escape RFC 4515 contra inyección LDAP, parseo de `memberOf` con `ldap3.utils.dn.parse_dn` (soporta comas escapadas `\,`), `connect_timeout` + `receive_timeout` reales y `conn.unbind()` garantizado en `finally`.
+  * Rotación de claves JWKS sin tiempo de inactividad: `kid` determinista por thumbprint SHA-256 (RFC 7638) y soporte opcional de clave pública anterior (`PREVIOUS_PUBLIC_KEY_PATH`).
+  * Rate limiting en memoria (ventana deslizante por IP y usuario), CORS restringido por lista explícita (`ALLOWED_ORIGINS`), cabeceras OSHP, Swagger/OpenAPI deshabilitado fuera de `development` y sanitización de errores `422` en producción.
+* **No bloqueante y observable:** Llamadas LDAP ejecutadas fuera del event loop (`asyncio.to_thread`), logging estructurado JSON sanitizado contra Log Injection y endpoints `/health`, `/ready` y `/metrics` (Prometheus).
+* **Despliegue endurecido y QA 11X:** `Dockerfile` multi-stage non-root (`UID 10001`) con `uv.lock`, `docker-compose.yml` con `read_only: true` y `cap_drop: [ALL]`, CI automatizado en GitHub Actions y pruebas de mundo real (unitarias `>= 95%` branch, criptografía JWT↔JWKS, socket TCP *tarpit*, LDAP/LDAPS efímero, Karate BDD, BATS, Trivy y smoke test E2E de Compose).
 
 ---
 
-## ¿Cómo consumen otros microservicios este Identity Broker?
+## Configuración
 
-Tus otros microservicios ya no necesitan conectarse a Active Directory. Solo requieren la librería `PyJWT[crypto]` para descargar la clave pública de este broker y verificar matemáticamente la validez del token.
+Copia la plantilla oficial [`env.example`](env.example) a `.env` y ajusta los valores de tu entorno:
 
-**Ejemplo de implementación en otro microservicio FastAPI:**
+```bash
+cp env.example .env
+```
+
+> **Seguridad de transporte con Windows Server 2012 R2:** Si utilizas `ldap://` (puerto 389) hacia un controlador legado sin LDAPS, el tráfico **debe** circular exclusivamente a través de un túnel cifrado (WireGuard, Tailscale o IPSec). Cuando utilices `ldaps://` (puerto 636), el cliente verifica el certificado TLS por defecto (`AD_TLS_VERIFY=true`) admitiendo una CA privada mediante `AD_CA_CERT_PATH` (existe un flag opt-in `AD_TLS_ALLOW_INSECURE_LEGACY=true` solo para transición temporal).
+>
+> **Formato de `AD_DOMAIN`:** El broker autentica usando UPN (`usuario@dominio.local`). Configura `AD_DOMAIN` con el **sufijo DNS/UPN** (ej. `dominio.local`), **no** con el nombre corto NetBIOS.
+
+### Variables de Entorno Principales
+
+| Variable | Obligatoria | Descripción |
+| :--- | :---: | :--- |
+| `APP_ENV` | No | `development` (habilita `/docs`), `qa_test` o `production` (default en `Dockerfile`). |
+| `AD_URL`, `AD_DOMAIN`, `AD_SEARCH_BASE`, `AD_TIMEOUT` | Sí (para `password`) | Parámetros LDAP/LDAPS y timeout real de conexión/lectura (`1..60s`). |
+| `AD_TLS_VERIFY`, `AD_CA_CERT_PATH`, `AD_TLS_ALLOW_INSECURE_LEGACY` | No | Política TLS cuando `AD_URL` usa `ldaps://`. |
+| `PRIVATE_KEY_PATH`, `PREVIOUS_PUBLIC_KEY_PATH` | Sí / No | Ruta de clave privada RSA activa y clave pública anterior para rotación JWKS. |
+| `JWT_ISSUER`, `JWT_AUDIENCE`, `USER_TOKEN_EXPIRE_MINUTES`, `SERVICE_TOKEN_EXPIRE_MINUTES` | No | Emisor, audiencia y TTLs de los tokens emitidos. |
+| `SERVICE_CLIENT_ID` + `SERVICE_CLIENT_SECRET` o `SERVICE_CLIENTS_JSON` | Sí (para M2M) | Credenciales de uno o múltiples microservicios clientes (fail-closed si faltan). |
+| `ALLOWED_ORIGINS` | No | Lista CSV de orígenes CORS permitidos (rechaza `*`). |
+| `RATE_LIMIT_MAX_ATTEMPTS`, `RATE_LIMIT_WINDOW_SECONDS` | No | Cuota deslizante por IP y por usuario en `POST /token`. |
+
+---
+
+## Preparación y Ejecución
+
+### 1. Generar la Clave Privada RSA (Obligatorio)
+
+`setup_certs.sh` crea la clave RSA de forma atómica con `umask 077` (`0600`) y valida su integridad con `openssl rsa -check`:
+
+```bash
+./setup_certs.sh
+```
+
+Para preparar una rotación de claves sin tiempo de inactividad, consulta [`SECURITY.md`](SECURITY.md).
+
+### 2. Levantar el Servicio con Docker Compose
+
+```bash
+docker compose up -d --build
+```
+
+El servicio queda expuesto en `http://127.0.0.1:8000` (configurable con `APP_BIND_HOST` y `APP_PORT`). Verifica su estado:
+
+```bash
+curl -fsS http://127.0.0.1:8000/health
+curl -fsS http://127.0.0.1:8000/ready
+curl -fsS http://127.0.0.1:8000/.well-known/jwks.json
+```
+
+> En `APP_ENV=development` también está disponible Swagger UI en `http://127.0.0.1:8000/docs`. En `production` las rutas `/docs`, `/redoc` y `/openapi.json` responden `404`.
+
+### 3. Ejecutar la Suite de Validación
+
+Todas las pruebas se ejecutan aisladas en contenedores efímeros (`docker-compose.qa.yml`). Consulta la guía completa en [`TESTING.md`](TESTING.md):
+
+```bash
+make qa-ci        # Lint + Unit (>=95%) + BATS + Contracts + LDAP real + Karate BDD + Docker Smoke + Trivy
+make clean        # Limpieza segura sin root vía ./scripts/limpieza.sh
+```
+
+---
+
+## Endpoints
+
+| Método y Ruta | Acceso | Descripción |
+| :--- | :---: | :--- |
+| `GET /.well-known/jwks.json` | Público | Conjunto de claves públicas RSA (`RS256`) con `kid` RFC 7638 (`Cache-Control: public, max-age=300`). |
+| `POST /token` | Auth | Emite JWTs para `grant_type=password` (Active Directory, incluye `display_name` y `roles`) y `grant_type=client_credentials` (M2M). Errores RFC 6749 §5.2 (`400`, `401`, `429`, `503`) y `Cache-Control: no-store`. |
+| `GET /health` | Operativo | Liveness check (`{"status": "healthy", "service": "ad-jwt-bridge", "version": "..."}`). |
+| `GET /ready` | Operativo | Readiness check confirmando keyring RSA cargado y `active_kid` (`503` si degradado). |
+| `GET /metrics` | Operativo | Métricas RED en formato Prometheus (`http_requests_total`, `auth_attempts_total`, `ad_auth_duration_seconds`). |
+
+---
+
+## Ejemplo de Consumidor en Otro Microservicio FastAPI
+
+Este patrón está verificado automáticamente por [`tests/contracts/test_jwks_consumer_contract.py`](tests/contracts/test_jwks_consumer_contract.py):
 
 ```python
-# Instalar dependencias en tu otro microservicio:
-# uv pip install fastapi PyJWT[crypto]
+# Dependencias en el microservicio consumidor:
+# uv pip install fastapi "PyJWT[crypto]"
 
-from fastapi import Depends, FastAPI, HTTPException, Security
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from typing import Any
+
 import jwt
+from fastapi import Depends, FastAPI, HTTPException, Security
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 app = FastAPI()
 security = HTTPBearer()
 
-# URL donde el Identity Broker expone su clave pública (Ajusta la IP/Puerto)
-JWKS_URL = "http://localhost:8000/.well-known/jwks.json"
-jwks_client = jwt.PyJWKClient(JWKS_URL)
+# En producción usa siempre HTTPS (detrás de Nginx/Traefik/Caddy) o red interna cifrada
+JWKS_URL = "https://auth.ejemplo.interno/.well-known/jwks.json"
+EXPECTED_AUDIENCE = "ad-jwt-bridge-clients"
+jwks_client = jwt.PyJWKClient(JWKS_URL, timeout=5)
 
-def verificar_token(credentials: HTTPAuthorizationCredentials = Security(security)):
-    token = credentials.credentials
+
+def verificar_token(
+    credentials: HTTPAuthorizationCredentials = Security(security),
+) -> dict[str, Any]:
+    raw_jwt = credentials.credentials
     try:
-        # Descarga y cachea la clave pública RSA correspondiente
-        signing_key = jwks_client.get_signing_key_from_jwt(token)
-        
-        # Valida firma, expiración y emisor
-        payload = jwt.decode(
-            token,
+        signing_key = jwks_client.get_signing_key_from_jwt(raw_jwt)
+        return jwt.decode(
+            raw_jwt,
             signing_key.key,
             algorithms=["RS256"],
-            issuer="ad-jwt-bridge"
+            issuer="ad-jwt-bridge",
+            audience=EXPECTED_AUDIENCE,
+            options={"require": ["exp", "iat", "nbf", "jti", "iss", "sub", "aud"]},
         )
-        return payload
-        
-    except jwt.PyJWKClientError:
-        raise HTTPException(status_code=500, detail="Error de conexión con el Identity Broker")
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(status_code=401, detail="El token ha expirado")
-    except jwt.InvalidTokenError:
-        raise HTTPException(status_code=401, detail="Token inválido o firma incorrecta")
+    except jwt.PyJWKClientConnectionError as exc:
+        raise HTTPException(
+            status_code=503, detail="Identity Broker temporalmente no disponible"
+        ) from exc
+    except jwt.ExpiredSignatureError as exc:
+        raise HTTPException(status_code=401, detail="El token ha expirado") from exc
+    except (jwt.PyJWKClientError, jwt.InvalidTokenError) as exc:
+        raise HTTPException(
+            status_code=401, detail="Token inválido o firma desconocida"
+        ) from exc
 
-# Protegiendo una ruta con el token validado
+
 @app.get("/recurso-protegido")
-def ruta_privada(user_data: dict = Depends(verificar_token)):
+def ruta_privada(user_data: dict[str, Any] = Depends(verificar_token)) -> dict[str, Any]:
     return {
-        "mensaje": f"Autenticado exitosamente como {user_data.get('sub')}",
-        "tipo_usuario": user_data.get('type'),
-        "roles": user_data.get('roles', [])
+        "usuario": user_data["sub"],
+        "nombre": user_data.get("display_name"),
+        "tipo": user_data.get("type"),
+        "roles": user_data.get("roles", []),
     }
 ```
 
-Copyright (C) 2026 Jesus Palencia <sinfallas@gmail.com> (Creado en Tecno Consultores)
+---
+
+## Documentación Relacionada
+
+* [`TESTING.md`](TESTING.md) — Estrategia de pruebas de mundo real y comandos QA 11X.
+* [`SECURITY.md`](SECURITY.md) — Política de seguridad, modelo de amenazas y guía de rotación de claves RSA.
+* [`CONTRIBUTING.md`](CONTRIBUTING.md) — Flujo de contribución, hooks y recuperación ante incidentes.
+* [`CHANGELOG.md`](CHANGELOG.md) — Historial de cambios.
+* [`AUTHORS.md`](AUTHORS.md) y [`LICENSE`](LICENSE) — Autoría y licencia MIT.
+
+Copyright (C) 2026 Jesús Palencia `<sinfallas@gmail.com>` (Creado en Tecno Consultores)
